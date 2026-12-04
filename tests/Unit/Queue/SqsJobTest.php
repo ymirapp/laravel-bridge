@@ -140,10 +140,18 @@ class SqsJobTest extends TestCase
             ->andThrow(new \RuntimeException('Throttled'));
         $sqs->shouldNotReceive('deleteMessage');
 
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Throttled');
+        $job = $this->createJob(['attempts' => 2], 'test-queue', $sqs, ['ApproximateReceiveCount' => 3]);
 
-        $this->createJob(['attempts' => 2], 'test-queue', $sqs, ['ApproximateReceiveCount' => 3])->release(60);
+        try {
+            $job->release(60);
+
+            $this->fail('Releasing the job should throw the sendMessage exception');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Throttled', $exception->getMessage());
+        }
+
+        $this->assertFalse($job->isReleased());
+        $this->assertTrue($job->releaseFailed());
     }
 
     public function testReleaseDoesNotStorePayloadIfOverflowPointerIsEmptyString(): void
@@ -239,6 +247,9 @@ class SqsJobTest extends TestCase
         $job = $this->createJob(['attempts' => 2], 'test-queue', $sqs, ['ApproximateReceiveCount' => 3]);
 
         $job->release(60);
+
+        $this->assertTrue($job->isReleased());
+        $this->assertFalse($job->releaseFailed());
     }
 
     public function testReleaseStoresUpdatedPayloadAtExistingOverflowPointerBeforeDeletingMessage(): void

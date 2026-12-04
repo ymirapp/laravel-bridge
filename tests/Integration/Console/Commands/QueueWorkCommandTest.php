@@ -52,6 +52,19 @@ class QueueWorkCommandTest extends TestCase
              ->expectsOutput('Connection [not-sqs] must be an SQS connection');
     }
 
+    public function testHandleFailsIfJobCannotBeReleasedAfterException(): void
+    {
+        $sendException = new \RuntimeException('Throttled');
+        $failedJobProvider = \Mockery::mock(FailedJobProviderInterface::class);
+        $failedJobProvider->shouldNotReceive('log');
+
+        $sqs = \Mockery::mock(SqsClient::class);
+        $sqs->shouldReceive('sendMessage')->once()->andThrow($sendException);
+        $sqs->shouldNotReceive('deleteMessage');
+
+        $this->assertSame([$sendException], $this->runFailingJob(new \RuntimeException('job failed'), $failedJobProvider, $sqs, 3, 1));
+    }
+
     public function testHandleFailsIfMessageCannotBeDecoded(): void
     {
         $this->artisan('ymir:queue:work', ['--message' => 'invalid-base64'])
@@ -104,6 +117,26 @@ class QueueWorkCommandTest extends TestCase
              ->expectsOutput('Unable to resolve queue URL');
     }
 
+    public function testHandleReleasesJobAfterException(): void
+    {
+        $jobException = new \RuntimeException('job failed');
+        $failedJobProvider = \Mockery::mock(FailedJobProviderInterface::class);
+        $failedJobProvider->shouldNotReceive('log');
+
+        $sqs = \Mockery::mock(SqsClient::class);
+        $sqs->shouldReceive('sendMessage')
+            ->once()
+            ->with(\Mockery::on(fn (array $message): bool => 'https://sqs.us-east-1.amazonaws.com/123456789012/queue-name' === $message['QueueUrl']
+                && 1 === json_decode($message['MessageBody'], true)['attempts']))
+            ->ordered();
+        $sqs->shouldReceive('deleteMessage')
+            ->once()
+            ->with(['QueueUrl' => 'https://sqs.us-east-1.amazonaws.com/123456789012/queue-name', 'ReceiptHandle' => 'handle'])
+            ->ordered();
+
+        $this->assertSame([$jobException], $this->runFailingJob($jobException, $failedJobProvider, $sqs, 3));
+    }
+
     public function testHandleReportsFailedJobStorageErrorWithoutHidingJobException(): void
     {
         $jobException = new \RuntimeException('job failed');
@@ -133,12 +166,12 @@ class QueueWorkCommandTest extends TestCase
         $this->assertSame([$jobException], $this->runFailingJob($jobException, $failedJobProvider));
     }
 
-    private function createFailingJobBody(): string
+    private function createFailingJobBody(int $maxTries = 1): string
     {
-        return json_encode(['uuid' => 'uuid', 'displayName' => 'failing-job', 'job' => 'failing-job', 'maxTries' => 1, 'data' => [], 'attempts' => 0]);
+        return json_encode(['uuid' => 'uuid', 'displayName' => 'failing-job', 'job' => 'failing-job', 'maxTries' => $maxTries, 'data' => [], 'attempts' => 0]);
     }
 
-    private function runFailingJob(\Throwable $jobException, FailedJobProviderInterface $failedJobProvider): array
+    private function runFailingJob(\Throwable $jobException, FailedJobProviderInterface $failedJobProvider, ?SqsClient $sqs = null, int $maxTries = 1, int $exitCode = 0): array
     {
         $reported = [];
 
@@ -150,8 +183,10 @@ class QueueWorkCommandTest extends TestCase
         $handler = \Mockery::mock();
         $handler->shouldReceive('fire')->once()->andThrow($jobException);
 
-        $sqs = \Mockery::mock(SqsClient::class);
-        $sqs->shouldReceive('deleteMessage')->once()->with(['QueueUrl' => 'https://sqs.us-east-1.amazonaws.com/123456789012/queue-name', 'ReceiptHandle' => 'handle']);
+        if (!$sqs instanceof SqsClient) {
+            $sqs = \Mockery::mock(SqsClient::class);
+            $sqs->shouldReceive('deleteMessage')->once()->with(['QueueUrl' => 'https://sqs.us-east-1.amazonaws.com/123456789012/queue-name', 'ReceiptHandle' => 'handle']);
+        }
 
         $queue = \Mockery::mock(SqsQueue::class);
         $queue->shouldReceive('getSqs')->andReturn($sqs);
@@ -172,14 +207,14 @@ class QueueWorkCommandTest extends TestCase
         $message = base64_encode(json_encode([
             'messageId' => 'id',
             'receiptHandle' => 'handle',
-            'body' => $this->createFailingJobBody(),
+            'body' => $this->createFailingJobBody($maxTries),
             'attributes' => ['ApproximateReceiveCount' => '1'],
             'messageAttributes' => [],
             'eventSourceARN' => 'arn:aws:sqs:us-east-1:123456789012:queue-name',
         ]));
 
         $this->artisan('ymir:queue:work', ['--message' => $message])
-             ->assertExitCode(0);
+             ->assertExitCode($exitCode);
 
         return $reported;
     }

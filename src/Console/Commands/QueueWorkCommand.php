@@ -123,11 +123,15 @@ class QueueWorkCommand extends Command
 
         $dispatcher->listen(JobFailed::class, fn (JobFailed $event) => $this->logFailedJob($event, $failedJobProvider, $exceptionHandler));
 
-        $this->worker->runSqsJob(
-            new SqsJob($this->laravel, $connection->getSqs(), $this->normalizeMessage($message), $connectionName, $queueUrl, $overflowStorage),
-            $connectionName,
-            $this->createWorkerOptions()
-        );
+        $job = new SqsJob($this->laravel, $connection->getSqs(), $this->normalizeMessage($message), $connectionName, $queueUrl, $overflowStorage);
+
+        $this->worker->runSqsJob($job, $connectionName, $this->createWorkerOptions());
+
+        if ($job->releaseFailed()) {
+            $this->error(sprintf('Unable to release job [%s] back onto the queue', $job->getJobId()));
+
+            return self::FAILURE;
+        }
 
         return self::SUCCESS;
     }

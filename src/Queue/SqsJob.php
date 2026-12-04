@@ -34,6 +34,11 @@ class SqsJob extends LaravelSqsJob
     protected $overflowStorage = [];
 
     /**
+     * Whether the job tried to release itself back onto the queue.
+     */
+    protected bool $releaseAttempted = false;
+
+    /**
      * Constructor.
      */
     public function __construct(Container $container, SqsClient $sqs, array $job, string $connectionName, string $queue, array $overflowStorage = [])
@@ -67,7 +72,7 @@ class SqsJob extends LaravelSqsJob
      */
     public function release($delay = 0): void
     {
-        $this->released = true;
+        $this->releaseAttempted = true;
 
         $payload = array_merge($this->payload(), [
             'attempts' => $this->attempts(),
@@ -88,10 +93,20 @@ class SqsJob extends LaravelSqsJob
 
         $this->sqs->sendMessage($message);
 
+        $this->released = true;
+
         $this->sqs->deleteMessage([
             'QueueUrl' => $this->queue,
             'ReceiptHandle' => Arr::get($this->job, 'ReceiptHandle'),
         ]);
+    }
+
+    /**
+     * Determine if the job tried to release itself back onto the queue, but was neither released nor deleted.
+     */
+    public function releaseFailed(): bool
+    {
+        return $this->releaseAttempted && !$this->isReleased() && !$this->isDeleted();
     }
 
     /**

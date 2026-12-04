@@ -232,13 +232,13 @@ class SqsOverflowTest extends TestCase
             'MessageGroupId' => 'group',
         ]);
 
-        $this->assertSame(['DeleteMessage', 'SendMessage'], $this->getCommandNames());
+        $this->assertSame(['SendMessage', 'DeleteMessage'], $this->getCommandNames());
         $this->assertSame([
             'QueueUrl' => self::QUEUE_URL.'.fifo',
             'MessageBody' => json_encode(['@pointer' => self::POINTER]),
             'MessageGroupId' => 'group',
             'MessageDeduplicationId' => 'dedup-2',
-        ], $this->getCommandArguments($this->commands[1]));
+        ], $this->getCommandArguments($this->commands[0]));
         $this->assertSame(2, json_decode(Cache::store('array')->get(self::POINTER), true)['attempts']);
     }
 
@@ -294,13 +294,13 @@ class SqsOverflowTest extends TestCase
             $job->release(30);
         });
 
-        $this->assertSame(['DeleteMessage', 'SendMessage'], $this->getCommandNames());
-        $this->assertSame('handle', $this->commands[0]['ReceiptHandle']);
+        $this->assertSame(['SendMessage', 'DeleteMessage'], $this->getCommandNames());
         $this->assertSame([
             'QueueUrl' => self::QUEUE_URL,
             'MessageBody' => json_encode(['@pointer' => self::POINTER]),
             'DelaySeconds' => 30,
-        ], $this->getCommandArguments($this->commands[1]));
+        ], $this->getCommandArguments($this->commands[0]));
+        $this->assertSame('handle', $this->commands[1]['ReceiptHandle']);
         $this->assertSame(array_merge(json_decode($this->createPayload(), true), ['attempts' => 1]), json_decode(Cache::store('array')->get(self::POINTER), true));
     }
 

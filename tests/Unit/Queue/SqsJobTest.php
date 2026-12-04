@@ -58,27 +58,6 @@ class SqsJobTest extends TestCase
         $this->assertEquals(1, $job->attempts());
     }
 
-    public function testReleaseDeletesMessageAndSendsItWithUpdatedAttemptsAndDelay(): void
-    {
-        $sqs = \Mockery::mock(SqsClient::class);
-        $sqs->shouldReceive('deleteMessage')
-            ->once()
-            ->with([
-                'QueueUrl' => 'test-queue',
-                'ReceiptHandle' => 'test-handle',
-            ]);
-
-        $sqs->shouldReceive('sendMessage')
-            ->once()
-            ->with(\Mockery::on(fn ($message): bool => 'test-queue' === $message['QueueUrl']
-                && 60 === $message['DelaySeconds']
-                && 5 === json_decode($message['MessageBody'], true)['attempts']));
-
-        $job = $this->createJob(['attempts' => 2], 'test-queue', $sqs, ['ApproximateReceiveCount' => 3]);
-
-        $job->release(60);
-    }
-
     public function testReleaseDoesNotDeleteOriginalMessageIfOverflowStoreIsNotCacheRepository(): void
     {
         $this->skipUnlessOverflowIsSupported();
@@ -153,6 +132,20 @@ class SqsJobTest extends TestCase
         $this->createOverflowJob($store, $sqs)->release(60);
     }
 
+    public function testReleaseDoesNotDeleteOriginalMessageIfSendingMessageFails(): void
+    {
+        $sqs = \Mockery::mock(SqsClient::class);
+        $sqs->shouldReceive('sendMessage')
+            ->once()
+            ->andThrow(new \RuntimeException('Throttled'));
+        $sqs->shouldNotReceive('deleteMessage');
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Throttled');
+
+        $this->createJob(['attempts' => 2], 'test-queue', $sqs, ['ApproximateReceiveCount' => 3])->release(60);
+    }
+
     public function testReleaseDoesNotStorePayloadIfOverflowPointerIsEmptyString(): void
     {
         $this->assertReleaseIgnoresInvalidOverflowPointer('');
@@ -166,15 +159,20 @@ class SqsJobTest extends TestCase
     public function testReleaseHandlesFifoQueues(): void
     {
         $sqs = \Mockery::mock(SqsClient::class);
-        $sqs->shouldReceive('deleteMessage')
-            ->once();
-
         $sqs->shouldReceive('sendMessage')
             ->once()
             ->with(\Mockery::on(fn ($message): bool => 'test-queue.fifo' === $message['QueueUrl']
                 && !isset($message['DelaySeconds'])
                 && 'group-id' === $message['MessageGroupId']
-                && 'dedup-id-1' === $message['MessageDeduplicationId']));
+                && 'dedup-id-1' === $message['MessageDeduplicationId']))
+            ->ordered();
+        $sqs->shouldReceive('deleteMessage')
+            ->once()
+            ->with([
+                'QueueUrl' => 'test-queue.fifo',
+                'ReceiptHandle' => 'test-handle',
+            ])
+            ->ordered();
 
         $payload = [
             'Body' => json_encode(['foo' => 'bar']),
@@ -221,6 +219,28 @@ class SqsJobTest extends TestCase
         ])->release(60);
     }
 
+    public function testReleaseSendsMessageWithUpdatedAttemptsAndDelayBeforeDeletingOriginalMessage(): void
+    {
+        $sqs = \Mockery::mock(SqsClient::class);
+        $sqs->shouldReceive('sendMessage')
+            ->once()
+            ->with(\Mockery::on(fn ($message): bool => 'test-queue' === $message['QueueUrl']
+                && 60 === $message['DelaySeconds']
+                && 5 === json_decode($message['MessageBody'], true)['attempts']))
+            ->ordered();
+        $sqs->shouldReceive('deleteMessage')
+            ->once()
+            ->with([
+                'QueueUrl' => 'test-queue',
+                'ReceiptHandle' => 'test-handle',
+            ])
+            ->ordered();
+
+        $job = $this->createJob(['attempts' => 2], 'test-queue', $sqs, ['ApproximateReceiveCount' => 3]);
+
+        $job->release(60);
+    }
+
     public function testReleaseStoresUpdatedPayloadAtExistingOverflowPointerBeforeDeletingMessage(): void
     {
         $this->skipUnlessOverflowIsSupported();
@@ -232,20 +252,20 @@ class SqsJobTest extends TestCase
         $store->shouldNotReceive('forget');
 
         $sqs = \Mockery::mock(SqsClient::class);
-        $sqs->shouldReceive('deleteMessage')
-            ->once()
-            ->with([
-                'QueueUrl' => 'test-queue',
-                'ReceiptHandle' => 'test-handle',
-            ])
-            ->globally()
-            ->ordered();
         $sqs->shouldReceive('sendMessage')
             ->once()
             ->with([
                 'QueueUrl' => 'test-queue',
                 'MessageBody' => json_encode(['@pointer' => self::OVERFLOW_POINTER]),
                 'DelaySeconds' => 60,
+            ])
+            ->globally()
+            ->ordered();
+        $sqs->shouldReceive('deleteMessage')
+            ->once()
+            ->with([
+                'QueueUrl' => 'test-queue',
+                'ReceiptHandle' => 'test-handle',
             ])
             ->globally()
             ->ordered();

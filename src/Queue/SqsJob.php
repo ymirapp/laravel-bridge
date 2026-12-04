@@ -86,12 +86,12 @@ class SqsJob extends LaravelSqsJob
             unset($message['DelaySeconds']);
         }
 
+        $this->sqs->sendMessage($message);
+
         $this->sqs->deleteMessage([
             'QueueUrl' => $this->queue,
             'ReceiptHandle' => Arr::get($this->job, 'ReceiptHandle'),
         ]);
-
-        $this->sqs->sendMessage($message);
     }
 
     /**

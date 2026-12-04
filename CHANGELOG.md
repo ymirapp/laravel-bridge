@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.2](https://github.com/ymirapp/laravel-bridge/compare/v1.4.1...v1.4.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* Fail the queue work command when a job cannot be released ([00e8604](https://github.com/ymirapp/laravel-bridge/commit/00e8604874c6522aeb15384cbacd0bea7e23cf10))
+* Send the released job before deleting the original sqs message ([800ccbc](https://github.com/ymirapp/laravel-bridge/commit/800ccbcf0e71fddb5993942f567b9d0ca2115275))
+
 ## [1.4.1](https://github.com/ymirapp/laravel-bridge/compare/v1.4.0...v1.4.1) (2026-11-24)
 
 
